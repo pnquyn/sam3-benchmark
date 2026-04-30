@@ -179,6 +179,7 @@ trainer:
     device: cpus
     eval_mode: true
     enable_segmentation: true # Warning: Enable this if using segmentation.
+    resolution: ${scratch.resolution}
     checkpoint_path: ${paths.checkpoint_path}
 
   meters:

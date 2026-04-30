@@ -68,9 +68,17 @@ class Mlp(nn.Module):
         self.drop2 = nn.Dropout(drop_probs[1])
 
     def forward(self, x):
-        x = addmm_act(type(self.act), self.fc1, x)
+        if torch.is_grad_enabled():
+            x = self.fc1(x)
+            x = self.act(x)
+        else:
+            x = addmm_act(type(self.act), self.fc1, x)
         x = self.drop1(x)
         x = self.norm(x)
+        # The fused eval path computes fc1 in bf16 under no-grad for speed.
+        # Cast back to fc2's parameter dtype so the next linear sees matching types.
+        if isinstance(self.fc2, nn.Linear) and x.dtype != self.fc2.weight.dtype:
+            x = x.to(self.fc2.weight.dtype)
         x = self.fc2(x)
         x = self.drop2(x)
         return x

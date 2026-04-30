@@ -1099,11 +1099,15 @@ class Trainer:
         logging.info("Finished setting up components: Model, loss, optim, meters etc.")
 
     def _construct_optimizers(self):
+        param_allowlist = {
+            name for name, param in self.model.named_parameters() if param.requires_grad
+        }
         self.optim = construct_optimizer(
             self.model,
             self.optim_conf.optimizer,
             self.optim_conf.options,
             self.optim_conf.param_group_modifiers,
+            param_allowlist=param_allowlist,
         )
 
     def _log_loss_detailed_and_return_core_loss(self, loss, loss_str, step):

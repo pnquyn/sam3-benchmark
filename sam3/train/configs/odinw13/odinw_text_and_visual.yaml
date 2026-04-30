@@ -116,6 +116,7 @@ trainer:
     device: cpus
     eval_mode: true # Set to false if training
     enable_segmentation: ${scratch.enable_segmentation} # Warning: Enable this if using segmentation.
+    resolution: ${scratch.resolution}
 
   meters:
     val:

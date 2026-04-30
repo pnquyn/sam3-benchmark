@@ -5,7 +5,7 @@
 """Script to run the evaluator offline given the GTs for SAC-Gold test set and SAM3 model prediction files.
 It reports CGF1, IL_MCC, PM_F1 metrics for each subset of SAC-Gold test set.
 
-Usage: python eval_sam3.py --gt-folder <folder_with_gts> --pred-folder <folder_with_predictions>
+Usage: python eval_sam3.py --gt-folder <folder_with_gts> --pred-folder <folder_with_predictions> [--iou-type segm|bbox]
 """
 
 import argparse
@@ -75,6 +75,13 @@ def main():
         type=str,
         help="Path to the folder containing the predictions json files.",
     )
+    parser.add_argument(
+        "--iou-type",
+        type=str,
+        default="segm",
+        choices=["segm", "bbox"],
+        help="Evaluation target: segmentation masks (`segm`) or bounding boxes (`bbox`).",
+    )
     args = parser.parse_args()
 
     results = ""
@@ -83,18 +90,19 @@ def main():
         print("Processing subset: ", subset_name)
         gt_paths = [os.path.join(args.gt_folder, gt) for gt in gts]
         evaluator = CGF1Evaluator(
-            gt_path=gt_paths, verbose=True, iou_type="segm"
-        )  # change to bbox if you want detection performance
+            gt_path=gt_paths, verbose=True, iou_type=args.iou_type
+        )
 
         pred_path = os.path.join(
             args.pred_folder,
-            f"gold_{subset_name}/dumps/gold_{subset_name}/coco_predictions_segm.json",
+            f"gold_{subset_name}/dumps/gold_{subset_name}/coco_predictions_{args.iou_type}.json",
         )
         summary = evaluator.evaluate(pred_path)
 
-        cgf1 = str(round(summary["cgF1_eval_segm_cgF1"] * 100, 2))
-        il_mcc = str(round(summary["cgF1_eval_segm_IL_MCC"], 2))
-        pmf1 = str(round(summary["cgF1_eval_segm_positive_micro_F1"] * 100, 2))
+        metric_prefix = f"cgF1_eval_{args.iou_type}_"
+        cgf1 = str(round(summary[f"{metric_prefix}cgF1"] * 100, 2))
+        il_mcc = str(round(summary[f"{metric_prefix}IL_MCC"], 2))
+        pmf1 = str(round(summary[f"{metric_prefix}positive_micro_F1"] * 100, 2))
         final_str = f"{cgf1},{il_mcc},{pmf1}"
         results += subset_name + ": " + final_str + "\n"
 

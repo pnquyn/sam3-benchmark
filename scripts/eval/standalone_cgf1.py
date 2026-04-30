@@ -4,7 +4,7 @@
 
 """Simple script to run the CGF1 evaluator given a prediction file and GT file(s).
 
-Usage: python standalone_cgf1.py --pred_file <path_to_prediction_file> --gt_files <path_to_gt_file1> <path_to_gt_file2> ...
+Usage: python standalone_cgf1.py --pred_file <path_to_prediction_file> --gt_files <path_to_gt_file1> <path_to_gt_file2> ... [--iou_type segm|bbox]
 """
 
 import argparse
@@ -27,6 +27,13 @@ def main():
         required=True,
         help="Paths to the ground truth files in COCO format.",
     )
+    parser.add_argument(
+        "--iou_type",
+        type=str,
+        default="segm",
+        choices=["segm", "bbox"],
+        help="Evaluation target: segmentation masks (`segm`) or bounding boxes (`bbox`).",
+    )
     args = parser.parse_args()
     if len(args.gt_files) == 0:
         raise ValueError("At least one GT file must be provided.")
@@ -38,8 +45,8 @@ def main():
         )
 
     evaluator = CGF1Evaluator(
-        gt_path=args.gt_files, verbose=True, iou_type="segm"
-    )  # change to bbox if you want detection performance
+        gt_path=args.gt_files, verbose=True, iou_type=args.iou_type
+    )
 
     results = evaluator.evaluate(args.pred_file)
 

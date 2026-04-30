@@ -166,23 +166,30 @@ def map_scheduler_cfgs_to_param_groups(
     return schedulers, param_groups
 
 
-def validate_param_group_params(param_groups: List[Dict], model: nn.Module):
+def validate_param_group_params(
+    param_groups: List[Dict], model: nn.Module, param_allowlist: Optional[Set[str]] = None
+):
     """Check that the param groups are non-overlapping and cover all the parameters.
 
     Args:
         param_groups: List of all param groups
-        model: Model to validate against. The check ensures that all the model
-            parameters are part of param_groups
+        model: Model to validate against.
+        param_allowlist: If specified, only these parameter names are expected
+            to be covered by param_groups.
     """
     for pg in param_groups:
         # no param should be repeated within a group
         assert len(pg["params"]) == len(set(pg["params"]))
     parameters = [set(param_group["params"]) for param_group in param_groups]
-    model_parameters = {parameter for _, parameter in model.named_parameters()}
+    model_parameters = {
+        parameter
+        for name, parameter in model.named_parameters()
+        if param_allowlist is None or name in param_allowlist
+    }
     for p1, p2 in itertools.permutations(parameters, 2):
         assert p1.isdisjoint(p2), "Scheduler generated param_groups should be disjoint"
     assert set.union(*parameters) == model_parameters, (
-        "Scheduler generated param_groups must include all parameters of the model."
+        "Scheduler generated param_groups must include all expected parameters."
         f" Found {len(set.union(*parameters))} params whereas model has"
         f" {len(model_parameters)} params"
     )
@@ -239,11 +246,16 @@ def unix_param_pattern_to_parameter_names(
     allowed_parameter_names = []
     for param_name in filter_param_names:
         matching_parameters = set(fnmatch.filter(parameter_names, param_name))
-        assert len(matching_parameters) >= 1, (
-            f"param_name {param_name} does not match any parameters in the model"
-        )
+        if len(matching_parameters) == 0:
+            logging.info(
+                f"Skipping param_name [{param_name}] because it does not match any "
+                "trainable parameters in the current model."
+            )
+            continue
         logging.info(f"Matches for param_name [{param_name}]: {matching_parameters}")
         allowed_parameter_names.append(matching_parameters)
+    if len(allowed_parameter_names) == 0:
+        return set()
     return set.union(*allowed_parameter_names)
 
 
@@ -363,7 +375,9 @@ def construct_optimizer(
         all_scheduler_cfgs, named_parameters
     )
     if validate_param_groups:
-        validate_param_group_params(param_groups, model)
+        validate_param_group_params(
+            param_groups, model, param_allowlist=param_allowlist
+        )
     optimizer = hydra.utils.instantiate(optimizer_conf, param_groups)
     return Optimizer(optimizer, schedulers)
 

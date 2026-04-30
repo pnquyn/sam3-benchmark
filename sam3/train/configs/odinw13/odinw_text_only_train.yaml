@@ -97,7 +97,7 @@ odinw_train:
         pos_weight: ${scratch.iabce_pos_weight}
         alpha: ${scratch.iabce_alpha}
         gamma: 2
-        use_presence: True  # Change
+        use_presence: ${scratch.use_presence_token}
         pos_focal: ${scratch.iabce_pos_focal}
         pad_n_queries: ${scratch.num_queries}
         pad_scale_pos: ${scratch.instance_query_loss_pad_scale_pos}
@@ -165,7 +165,7 @@ scratch:
     bpe_path: ${paths.bpe_path}
 
 
-  freeze_text_tower: False
+  freeze_text_tower: True
   freeze_image_tower: NoFreeze
   vis_backbone_dp: 0.0
   # Activation checkpointing (Save memory)
@@ -177,6 +177,7 @@ scratch:
   loss: null
   # Loss parameters
   num_queries: 200
+  use_presence_token: False
   presence_weight: 20.0
   loss_ce_weight: 20.0
   iabce_pos_weight: 5.0
@@ -196,7 +197,7 @@ scratch:
     temperature: 10000
 
   # Box processing
-  use_presence_eval: True
+  use_presence_eval: ${scratch.use_presence_token}
   original_box_postprocessor:
     _target_: sam3.eval.postprocessors.PostProcessImage
     max_dets_per_img: -1  # infinite detections
@@ -351,6 +352,10 @@ trainer:
     bpe_path: ${paths.bpe_path}
     device: cpus
     eval_mode: false # Set to false if training
+    resolution: ${scratch.resolution}
+    freeze_text_tower: ${scratch.freeze_text_tower}
+    freeze_image_tower: ${scratch.freeze_image_tower}
+    has_presence_token: ${scratch.use_presence_token}
     enable_segmentation: ${scratch.enable_segmentation} # Warning: Enable this if using segmentation.
 
   meters:

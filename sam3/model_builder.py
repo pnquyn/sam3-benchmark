@@ -3,9 +3,9 @@
 # pyre-unsafe
 
 import os
+from pathlib import Path
 from typing import Optional
 
-import pkg_resources
 import torch
 import torch.nn as nn
 from huggingface_hub import hf_hub_download
@@ -41,7 +41,6 @@ from sam3.model.sam1_task_predictor import SAM3InteractiveImagePredictor
 from sam3.model.sam3_image import Sam3Image, Sam3ImageOnVideoMultiGPU
 from sam3.model.sam3_tracking_predictor import Sam3TrackerPredictor
 from sam3.model.sam3_video_inference import Sam3VideoInferenceWithInstanceInteractivity
-from sam3.model.sam3_video_predictor import Sam3VideoPredictorMultiGPU
 from sam3.model.text_encoder_ve import VETextEncoder
 from sam3.model.tokenizer_ve import SimpleTokenizer
 from sam3.model.video_tracking_multiplex import VideoTrackingDynamicMultiplex
@@ -63,6 +62,13 @@ def _setup_tf32() -> None:
 _setup_tf32()
 
 
+def _get_default_bpe_path() -> str:
+    """Resolve the packaged BPE vocab path without requiring setuptools."""
+    return str(
+        Path(__file__).resolve().parent / "assets" / "bpe_simple_vocab_16e6.txt.gz"
+    )
+
+
 def _create_position_encoding(precompute_resolution=None):
     """Create position encoding for visual backbone."""
     return PositionEmbeddingSine(
@@ -74,10 +80,12 @@ def _create_position_encoding(precompute_resolution=None):
     )
 
 
-def _create_vit_backbone(compile_mode=None, use_fa3=False, use_rope_real=False):
+def _create_vit_backbone(
+    resolution=1008, compile_mode=None, use_fa3=False, use_rope_real=False
+):
     """Create ViT backbone for visual feature extraction."""
     return ViT(
-        img_size=1008,
+        img_size=resolution,
         pretrain_img_size=336,
         patch_size=14,
         embed_dim=1024,
@@ -162,7 +170,9 @@ def _create_transformer_encoder(use_fa3=False) -> TransformerEncoderFusion:
     return encoder
 
 
-def _create_transformer_decoder(use_fa3=False) -> TransformerDecoder:
+def _create_transformer_decoder(
+    resolution=1008, has_presence_token=True, use_fa3=False
+) -> TransformerDecoder:
     """Create transformer decoder with its layer."""
     decoder_layer = TransformerDecoderLayer(
         activation="relu",
@@ -192,10 +202,10 @@ def _create_transformer_decoder(use_fa3=False) -> TransformerDecoder:
         frozen=False,
         interaction_layer=None,
         dac_use_selfatt_ln=True,
-        resolution=1008,
+        resolution=resolution,
         stride=14,
         use_act_checkpoint=True,
-        presence_token=True,
+        presence_token=has_presence_token,
     )
     return decoder
 
@@ -307,6 +317,7 @@ def _create_sam3_model(
     dot_prod_scoring,
     inst_interactive_predictor,
     eval_mode,
+    supervise_joint_box_scores=False,
 ):
     """Create the SAM3 image model."""
     common_params = {
@@ -320,6 +331,7 @@ def _create_sam3_model(
         "use_instance_query": False,
         "multimask_output": True,
         "inst_interactive_predictor": inst_interactive_predictor,
+        "supervise_joint_box_scores": supervise_joint_box_scores,
     }
 
     matcher = None
@@ -510,13 +522,15 @@ def _create_text_encoder(bpe_path: str) -> VETextEncoder:
 
 
 def _create_vision_backbone(
-    compile_mode=None, enable_inst_interactivity=True
+    resolution=1008, compile_mode=None, enable_inst_interactivity=True
 ) -> Sam3DualViTDetNeck:
     """Create SAM3 visual backbone with ViT and neck."""
     # Position encoding
-    position_encoding = _create_position_encoding(precompute_resolution=1008)
+    position_encoding = _create_position_encoding(precompute_resolution=resolution)
     # ViT backbone
-    vit_backbone: ViT = _create_vit_backbone(compile_mode=compile_mode)
+    vit_backbone: ViT = _create_vit_backbone(
+        resolution=resolution, compile_mode=compile_mode
+    )
     vit_neck: Sam3DualViTDetNeck = _create_vit_neck(
         position_encoding,
         vit_backbone,
@@ -527,11 +541,17 @@ def _create_vision_backbone(
 
 
 def _create_sam3_transformer(
-    has_presence_token: bool = True, use_fa3: bool = False
+    has_presence_token: bool = True,
+    resolution: int = 1008,
+    use_fa3: bool = False,
 ) -> TransformerWrapper:
     """Create SAM3 transformer encoder and decoder."""
     encoder: TransformerEncoderFusion = _create_transformer_encoder(use_fa3=use_fa3)
-    decoder: TransformerDecoder = _create_transformer_decoder(use_fa3=use_fa3)
+    decoder: TransformerDecoder = _create_transformer_decoder(
+        resolution=resolution,
+        has_presence_token=has_presence_token,
+        use_fa3=use_fa3,
+    )
 
     return TransformerWrapper(encoder=encoder, decoder=decoder, d_model=256)
 
@@ -553,7 +573,26 @@ def _load_checkpoint(model, checkpoint_path):
                 if "tracker" in k
             }
         )
-    missing_keys, _ = model.load_state_dict(sam3_image_ckpt, strict=False)
+    model_state = model.state_dict()
+    skipped_shape_mismatch = []
+    filtered_ckpt = {}
+    for key, value in sam3_image_ckpt.items():
+        if key not in model_state:
+            filtered_ckpt[key] = value
+            continue
+        if model_state[key].shape != value.shape:
+            skipped_shape_mismatch.append((key, tuple(value.shape), tuple(model_state[key].shape)))
+            continue
+        filtered_ckpt[key] = value
+    if skipped_shape_mismatch:
+        print(
+            "Skipping checkpoint entries with shape mismatch:\n"
+            + "\n".join(
+                f"{key}: ckpt={ckpt_shape}, model={model_shape}"
+                for key, ckpt_shape, model_shape in skipped_shape_mismatch
+            )
+        )
+    missing_keys, _ = model.load_state_dict(filtered_ckpt, strict=False)
     if len(missing_keys) > 0:
         print(
             f"loaded {checkpoint_path} and found "
@@ -570,6 +609,11 @@ def _setup_device_and_mode(model, device, eval_mode):
     return model
 
 
+def _freeze_module(module: nn.Module) -> None:
+    for param in module.parameters():
+        param.requires_grad_(False)
+
+
 def build_sam3_image_model(
     bpe_path=None,
     device="cuda" if torch.cuda.is_available() else "cpu",
@@ -578,6 +622,10 @@ def build_sam3_image_model(
     load_from_HF=True,
     enable_segmentation=True,
     enable_inst_interactivity=False,
+    freeze_text_tower=False,
+    freeze_image_tower="NoFreeze",
+    has_presence_token=True,
+    resolution=1008,
     compile=False,
 ):
     """
@@ -596,14 +644,14 @@ def build_sam3_image_model(
         A SAM3 image model
     """
     if bpe_path is None:
-        bpe_path = pkg_resources.resource_filename(
-            "sam3", "assets/bpe_simple_vocab_16e6.txt.gz"
-        )
+        bpe_path = _get_default_bpe_path()
 
     # Create visual components
     compile_mode = "default" if compile else None
     vision_encoder = _create_vision_backbone(
-        compile_mode=compile_mode, enable_inst_interactivity=enable_inst_interactivity
+        resolution=resolution,
+        compile_mode=compile_mode,
+        enable_inst_interactivity=enable_inst_interactivity,
     )
 
     # Create text components
@@ -613,7 +661,9 @@ def build_sam3_image_model(
     backbone = _create_vl_backbone(vision_encoder, text_encoder)
 
     # Create transformer components
-    transformer = _create_sam3_transformer()
+    transformer = _create_sam3_transformer(
+        has_presence_token=has_presence_token, resolution=resolution
+    )
 
     # Create dot product scoring
     dot_prod_scoring = _create_dot_product_scoring()
@@ -641,12 +691,18 @@ def build_sam3_image_model(
         dot_prod_scoring,
         inst_predictor,
         eval_mode,
+        supervise_joint_box_scores=has_presence_token,
     )
     if load_from_HF and checkpoint_path is None:
         checkpoint_path = download_ckpt_from_hf(version="sam3")
     # Load checkpoint if provided
     if checkpoint_path is not None:
         _load_checkpoint(model, checkpoint_path)
+
+    if freeze_text_tower:
+        _freeze_module(model.backbone.language_backbone)
+    if freeze_image_tower not in [False, None, "NoFreeze"]:
+        _freeze_module(model.backbone.vision_backbone)
 
     # Setup device and mode
     model = _setup_device_and_mode(model, device, eval_mode)
@@ -695,9 +751,7 @@ def build_sam3_video_model(
         Sam3VideoInferenceWithInstanceInteractivity: The instantiated dense tracking model
     """
     if bpe_path is None:
-        bpe_path = pkg_resources.resource_filename(
-            "sam3", "assets/bpe_simple_vocab_16e6.txt.gz"
-        )
+        bpe_path = _get_default_bpe_path()
 
     # Build Tracker module
     tracker = build_tracker(apply_temporal_disambiguation=apply_temporal_disambiguation)
@@ -815,6 +869,8 @@ def build_sam3_video_model(
 
 
 def build_sam3_video_predictor(*model_args, gpus_to_use=None, **model_kwargs):
+    from sam3.model.sam3_video_predictor import Sam3VideoPredictorMultiGPU
+
     return Sam3VideoPredictorMultiGPU(
         *model_args, gpus_to_use=gpus_to_use, **model_kwargs
     )
@@ -1105,9 +1161,7 @@ def build_sam3_multiplex_video_predictor(
         Sam3MultiplexVideoPredictor: The fully-initialized predictor
     """
     if bpe_path is None:
-        bpe_path = pkg_resources.resource_filename(
-            "sam3", "assets/bpe_simple_vocab_16e6.txt.gz"
-        )
+        bpe_path = _get_default_bpe_path()
 
     from sam3.model.sam3_multiplex_base import Sam3MultiplexPredictorWrapper
     from sam3.model.sam3_multiplex_detector import Sam3MultiplexDetector
